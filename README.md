@@ -15,6 +15,8 @@
 ## Build & Install
 
 ```bash
+git clone https://github.com/AleSZLucero/neonano.git
+cd neonano
 ./autogen.sh
 ./configure --prefix=$HOME/.local
 make -j$(nproc)
