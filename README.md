@@ -8,12 +8,16 @@
 - **Clean Architecture:** Keeps core GNU nano diffs minimal (< 50 lines across `nano.c` and `winio.c`) to simplify upstream rebases.
 - **GPLv3 Licensed:** Preserves full compatibility with GNU nano's license.
 
+## Prerequisites
+- Build tools: `gcc`, `make`, `autoconf`, `automake`, `gettext`, `texinfo`, `ncurses-devel`
+- Language servers (optional, for autocomplete): `clangd` (C/C++), `rust-analyzer` (Rust), `pyright` (Python), or `gopls` (Go)
+
 ## Build & Install
 
 ```bash
 ./autogen.sh
-./configure --prefix=\$HOME/.local
-make -j\$(nproc)
+./configure --prefix=$HOME/.local
+make -j$(nproc)
 make install
 ```
 
