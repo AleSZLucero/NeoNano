@@ -1,20 +1,20 @@
 # List of source files containing translatable strings.
 
-src/browser.c
-src/color.c
-src/cut.c
-src/files.c
-src/global.c
-src/help.c
-src/history.c
-src/move.c
-src/nano.c
-src/prompt.c
-src/rcfile.c
-src/search.c
-src/text.c
-src/utils.c
-src/winio.c
+src/nano/browser.c
+src/nano/color.c
+src/nano/cut.c
+src/nano/files.c
+src/nano/global.c
+src/nano/help.c
+src/nano/history.c
+src/nano/move.c
+src/nano/nano.c
+src/nano/prompt.c
+src/nano/rcfile.c
+src/nano/search.c
+src/nano/text.c
+src/nano/utils.c
+src/nano/winio.c
 
 lib/getopt.c
 lib/regcomp.c

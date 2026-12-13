@@ -1,6 +1,7 @@
 AM_CPPFLAGS = -include $(top_builddir)/config.h \
-		-DLOCALEDIR=\"$(localedir)\" -DSYSCONFDIR=\"$(sysconfdir)\" \
-		-I$(top_builddir)/lib -I$(top_srcdir)/lib
+              -DLOCALEDIR=\"$(localedir)\" -DSYSCONFDIR=\"$(sysconfdir)\" \
+              -I$(top_builddir)/lib -I$(top_srcdir)/lib \
+              -I$(top_srcdir)/include -I$(builddir)
 
 CLEANFILES = revision.h
 
@@ -10,8 +11,8 @@ else
 SOMETHING = "PLAINBUILD \"from tarball\""
 endif
 
-nano.o: revision.h
-winio.o: revision.h
+nano/nano.o: revision.h
+nano/winio.o: revision.h
 
 revision.h: FORCE
 	@[ -f $@ ] || touch $@
@@ -20,32 +21,41 @@ revision.h: FORCE
 		echo "#define $(SOMETHING)" > $@
 FORCE:
 
-bin_PROGRAMS = neonano
-neonano_SOURCES = \
-		definitions.h \
-		prototypes.h \
-		browser.c \
-		chars.c \
-		color.c \
-		cut.c \
-		files.c \
-		global.c \
-		help.c \
-		history.c \
-		move.c \
-		nano.c \
-		prompt.c \
-		rcfile.c \
-		search.c \
-		text.c \
-		utils.c \
-		winio.c \
-		modules/neonano.c \
-		modules/neonano.h \
-		modules/lsp/cJSON.c \
-		modules/lsp/cJSON.h \
-		modules/lsp/lsp.c \
-		modules/lsp/lsp.h
+# Módulos aislados: SOLO ven include/neonano/ y src/modules/
+noinst_LIBRARIES = libneonano_modules.a
+libneonano_modules_a_CPPFLAGS = -include $(top_builddir)/config.h \
+                                -I$(top_srcdir)/include \
+                                -I$(srcdir)/modules
+libneonano_modules_a_SOURCES = \
+                modules/neonano.c \
+                modules/neonano.h \
+                modules/json/cJSON.c \
+                modules/json/cJSON.h \
+                modules/lsp/lsp.c \
+                modules/lsp/lsp.h
 
-neonano_LDADD = $(top_builddir)/lib/libgnu.a @LIBINTL@ \
-		$(GETRANDOM_LIB) $(CLOCK_TIME_LIB) $(LIBTHREAD)
+bin_PROGRAMS = neonano
+neonano_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/nano
+neonano_SOURCES = \
+                nano/definitions.h \
+                nano/prototypes.h \
+                nano/browser.c \
+                nano/chars.c \
+                nano/color.c \
+                nano/cut.c \
+                nano/files.c \
+                nano/global.c \
+                nano/help.c \
+                nano/history.c \
+                nano/move.c \
+                nano/nano.c \
+                nano/prompt.c \
+                nano/rcfile.c \
+                nano/search.c \
+                nano/text.c \
+                nano/utils.c \
+                nano/winio.c \
+                bridge/bridge.c
+
+neonano_LDADD = libneonano_modules.a $(top_builddir)/lib/libgnu.a @LIBINTL@ \
+                $(GETRANDOM_LIB) $(CLOCK_TIME_LIB) $(LIBTHREAD)

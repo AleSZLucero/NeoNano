@@ -1,7 +1,20 @@
+/*
+ * neonano.c -- Bridge between GNU nano's buffer/UI and NeoNano modules.
+ *
+ * Copyright (C) 2026 Oscar Alejandro Sánchez Lucero
+ *
+ * This file is part of NeoNano.
+ *
+ * NeoNano is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
 #include <poll.h>
 #include "neonano.h"
 #include "lsp/lsp.h"
-#include "../prototypes.h"
+#include "../nano/prototypes.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -9,6 +22,7 @@
 #include <unistd.h>
 
 static int doc_version = 1;
+static size_t last_sent_hash = 0;
 static bool completion_active = false;
 static size_t completion_idx = 0;
 static size_t completion_start_x = 0;
@@ -63,7 +77,33 @@ static const char *detect_language_id(const char *filename)
 {
 	if (openfile && openfile->syntax && openfile->syntax->name)
 		return openfile->syntax->name;
-	return "c";
+
+	if (!filename)
+		return "plaintext";
+
+	const char *ext = strrchr(filename, '.');
+	if (!ext)
+		return "plaintext";
+
+	if (strcmp(ext, ".c") == 0 || strcmp(ext, ".h") == 0)
+		return "c";
+	if (strcmp(ext, ".cpp") == 0 || strcmp(ext, ".hpp") == 0)
+		return "cpp";
+	if (strcmp(ext, ".py") == 0)
+		return "python";
+	if (strcmp(ext, ".rs") == 0)
+		return "rust";
+	if (strcmp(ext, ".go") == 0)
+		return "go";
+	return "plaintext";
+}
+
+static size_t hash_buffer(const char *s)
+{
+	size_t h = 5381;
+	while (*s)
+		h = ((h << 5) + h) + (unsigned char)(*s++);
+	return h;
 }
 
 void neonano_init_buffer(void)
@@ -90,8 +130,11 @@ void neonano_init_buffer(void)
 	}
 
 	doc_version = 1;
+	last_sent_hash = 0;
+
 	char *text = serialize_openfile();
 	if (text) {
+		last_sent_hash = hash_buffer(text);
 		lsp_did_open(openfile->filename, detect_language_id(openfile->filename), text);
 		free(text);
 	}
@@ -100,17 +143,9 @@ void neonano_init_buffer(void)
 void neonano_shutdown(void)
 {
 	completion_active = false;
+	if (lsp_is_active() && openfile && openfile->filename && openfile->filename[0] != '\0')
+		lsp_did_close(openfile->filename);
 	lsp_shutdown();
-}
-
-static size_t last_sent_hash = 0;
-
-static size_t hash_buffer(const char *s)
-{
-	size_t h = 5381;
-	while (*s)
-		h = ((h << 5) + h) + (unsigned char)(*s++);
-	return h;
 }
 
 void neonano_notify_change(void)
@@ -200,6 +235,12 @@ void neonano_trigger_completion(void)
 				lsp_process_incoming();
 		}
 	}
+
+	if (!lsp_is_initialized()) {
+		statusline(NOTICE, "LSP: inicializando servidor...");
+		return;
+	}
+
 	neonano_notify_change();
 
 	size_t line = (openfile->current->lineno > 0) ? (size_t)(openfile->current->lineno - 1) : 0;
@@ -221,7 +262,10 @@ void neonano_trigger_completion(void)
 	completion_start_x = start_x;
 	completion_inserted_len = col - start_x;
 
-	lsp_request_completion(openfile->filename, line, col);
+	if (lsp_request_completion(openfile->filename, line, col) < 0) {
+		statusline(ALERT, "LSP: error al solicitar completado");
+		return;
+	}
 
 	int fd = lsp_get_read_fd();
 	if (fd >= 0) {
@@ -229,18 +273,23 @@ void neonano_trigger_completion(void)
 		for (int i = 0; i < 50; i++) {
 			if (poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN)) {
 				lsp_process_incoming();
-				if (lsp_get_completions()->count > 0)
+				if (lsp_get_completions()->count > 0 || lsp_get_last_error() != NULL)
 					break;
 			}
 		}
+	}
+
+	const char *err = lsp_get_last_error();
+	if (err) {
+		statusline(ALERT, "LSP error: %s", err);
+		return;
 	}
 
 	list = lsp_get_completions();
 	if (!list || list->count == 0) {
 		/* Wait briefly for clangd cold preamble build and retry once automatically */
 		usleep(350000);
-		lsp_request_completion(openfile->filename, line, col);
-		if (fd >= 0) {
+		if (lsp_request_completion(openfile->filename, line, col) >= 0 && fd >= 0) {
 			struct pollfd pfd = { .fd = fd, .events = POLLIN };
 			for (int i = 0; i < 20; i++) {
 				if (poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN)) {

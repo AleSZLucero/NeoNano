@@ -1,4 +1,3 @@
-#include <locale.h>
 /*
  * lsp.c -- Native Language Server Protocol (LSP) 3.17 client for NeoNano.
  *
@@ -13,14 +12,17 @@
  */
 
 #include "lsp.h"
-#include "cJSON.h"
+#include "../json/cJSON.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -47,6 +49,9 @@ typedef struct {
 	char *pending_lang;
 	char *pending_text;
 
+	/* Last JSON-RPC error message received from server */
+	char *last_error;
+
 	lsp_completion_list_t completions;
 } lsp_state_t;
 
@@ -60,6 +65,13 @@ static lsp_state_t lsp = {
 	.active = false,
 	.initialized = false,
 };
+
+/* --- Helper: Set or clear last error message --- */
+static void set_last_error(const char *msg)
+{
+	free(lsp.last_error);
+	lsp.last_error = msg ? strdup(msg) : NULL;
+}
 
 /* --- Helper: Build file:// URI from filesystem path --- */
 static char *path_to_uri(const char *path)
@@ -95,7 +107,7 @@ static bool write_all(int fd, const char *buf, size_t len)
 	return true;
 }
 
-/* --- Frame and send a cJSON object according to th LSP 3.17 Base Protocol --- */
+/* --- Frame and send a cJSON object according to the LSP 3.17 Base Protocol --- */
 static bool lsp_send_json(cJSON *root)
 {
 	if (!lsp.active || lsp.to_server_fd < 0 || !root)
@@ -122,7 +134,7 @@ static bool lsp_send_json(cJSON *root)
 	return ok;
 }
 
-/* --- Send LSP 'initialized' notification (Spec 3.17 ,3.16.2) --- */
+/* --- Send LSP 'initialized' notification (Spec 3.17, 3.16.2) --- */
 static void lsp_send_initialized(void)
 {
 	cJSON *msg = cJSON_CreateObject();
@@ -141,7 +153,7 @@ static void lsp_send_initialized(void)
 	cJSON_Delete(msg);
 }
 
-/* --- Send LSP 'initialize' request (Spec 3.17 ,3.16.1) --- */
+/* --- Send LSP 'initialize' request (Spec 3.17, 3.16.1) --- */
 static void lsp_send_initialize(const char *root_path)
 {
 	cJSON *msg = cJSON_CreateObject();
@@ -240,6 +252,29 @@ static char **split_command(const char *cmd)
 	return argv;
 }
 
+bool lsp_start_with_fds(int to_server_fd, int from_server_fd, pid_t pid, const char *root_path)
+{
+	if (lsp.active || to_server_fd < 0 || from_server_fd < 0)
+		return false;
+
+	int flags = fcntl(from_server_fd, F_GETFL, 0);
+	if (flags >= 0)
+		fcntl(from_server_fd, F_SETFL, flags | O_NONBLOCK);
+
+	memset(&lsp, 0, sizeof(lsp));
+	lsp.pid = pid;
+	lsp.to_server_fd = to_server_fd;
+	lsp.from_server_fd = from_server_fd;
+	lsp.next_request_id = 1;
+	lsp.init_request_id = -1;
+	lsp.completion_request_id = -1;
+	lsp.active = true;
+	lsp.initialized = false;
+
+	lsp_send_initialize(root_path);
+	return true;
+}
+
 bool lsp_start(const char *server_cmd, const char *root_path)
 {
 	if (lsp.active || !server_cmd || !*server_cmd)
@@ -281,7 +316,6 @@ bool lsp_start(const char *server_cmd, const char *root_path)
 	}
 
 	if (pid == 0) {
-		/* Child process: wire pipes to stdin/stdout and silence stderr */
 		dup2(stdin_pipe[0], STDIN_FILENO);
 		dup2(stdout_pipe[1], STDOUT_FILENO);
 
@@ -300,7 +334,6 @@ bool lsp_start(const char *server_cmd, const char *root_path)
 		_exit(127);
 	}
 
-	/* Parent process */
 	for (size_t i = 0; argv[i]; i++)
 		free(argv[i]);
 	free(argv);
@@ -308,24 +341,22 @@ bool lsp_start(const char *server_cmd, const char *root_path)
 	close(stdin_pipe[0]);
 	close(stdout_pipe[1]);
 
-	/* Make read end non-blocking for poll() integration in winio.c */
-	int flags = fcntl(stdout_pipe[0], F_GETFL, 0);
-	if (flags >= 0)
-		fcntl(stdout_pipe[0], F_SETFL, flags | O_NONBLOCK);
-
-	lsp.pid = pid;
-	lsp.to_server_fd = stdin_pipe[1];
-	lsp.from_server_fd = stdout_pipe[0];
-	lsp.active = true;
-	lsp.initialized = false;
-
-	lsp_send_initialize(root_path);
-	return true;
+	return lsp_start_with_fds(stdin_pipe[1], stdout_pipe[0], pid, root_path);
 }
 
 bool lsp_is_active(void)
 {
 	return lsp.active;
+}
+
+bool lsp_is_initialized(void)
+{
+	return lsp.active && lsp.initialized;
+}
+
+const char *lsp_get_last_error(void)
+{
+	return lsp.last_error;
 }
 
 int lsp_get_read_fd(void)
@@ -449,7 +480,7 @@ void lsp_did_change(const char *filepath, int version, const char *full_text)
 	free(uri);
 }
 
-void lsp_request_completion(const char *filepath, size_t line, size_t character)
+void lsp_did_close(const char *filepath)
 {
 	if (!lsp.active || !lsp.initialized || !filepath)
 		return;
@@ -457,6 +488,39 @@ void lsp_request_completion(const char *filepath, size_t line, size_t character)
 	char *uri = path_to_uri(filepath);
 	if (!uri)
 		return;
+
+	cJSON *msg = cJSON_CreateObject();
+	cJSON *params = cJSON_CreateObject();
+	cJSON *doc = cJSON_CreateObject();
+
+	if (!msg || !params || !doc) {
+		cJSON_Delete(msg);
+		cJSON_Delete(params);
+		cJSON_Delete(doc);
+		free(uri);
+		return;
+	}
+
+	cJSON_AddStringToObject(msg, "jsonrpc", "2.0");
+	cJSON_AddStringToObject(msg, "method", "textDocument/didClose");
+
+	cJSON_AddStringToObject(doc, "uri", uri);
+	cJSON_AddItemToObject(params, "textDocument", doc);
+	cJSON_AddItemToObject(msg, "params", params);
+
+	lsp_send_json(msg);
+	cJSON_Delete(msg);
+	free(uri);
+}
+
+int lsp_request_completion(const char *filepath, size_t line, size_t character)
+{
+	if (!lsp.active || !lsp.initialized || !filepath)
+		return -1;
+
+	char *uri = path_to_uri(filepath);
+	if (!uri)
+		return -1;
 
 	cJSON *msg = cJSON_CreateObject();
 	cJSON *params = cJSON_CreateObject();
@@ -469,7 +533,7 @@ void lsp_request_completion(const char *filepath, size_t line, size_t character)
 		cJSON_Delete(doc);
 		cJSON_Delete(pos);
 		free(uri);
-		return;
+		return -1;
 	}
 
 	int id = lsp.next_request_id++;
@@ -488,9 +552,30 @@ void lsp_request_completion(const char *filepath, size_t line, size_t character)
 
 	cJSON_AddItemToObject(msg, "params", params);
 
-	lsp_send_json(msg);
+	bool ok = lsp_send_json(msg);
 	cJSON_Delete(msg);
 	free(uri);
+
+	return ok ? id : -1;
+}
+
+/* --- Clean LSP snippet placeholders like ${1:arg} or $0 --- */
+static char *clean_insert_text(const char *raw)
+{
+	if (!raw)
+		return NULL;
+	while (*raw == ' ')
+		raw++;
+	char *out = strdup(raw);
+	if (!out)
+		return NULL;
+	char *snippet = strstr(out, "${");
+	if (snippet)
+		*snippet = '\0';
+	char *tabstop = strstr(out, "$0");
+	if (tabstop)
+		*tabstop = '\0';
+	return out;
 }
 
 /* --- Parse CompletionItem array into internal list --- */
@@ -517,14 +602,23 @@ static void parse_completion_items(const cJSON *items_array)
 		if (!cJSON_IsString(label) || !label->valuestring)
 			continue;
 
+		const cJSON *text_edit = cJSON_GetObjectItemCaseSensitive(entry, "textEdit");
+		const cJSON *new_text = cJSON_IsObject(text_edit)
+					? cJSON_GetObjectItemCaseSensitive(text_edit, "newText")
+					: NULL;
 		const cJSON *insert = cJSON_GetObjectItemCaseSensitive(entry, "insertText");
 		const cJSON *detail = cJSON_GetObjectItemCaseSensitive(entry, "detail");
 		const cJSON *kind = cJSON_GetObjectItemCaseSensitive(entry, "kind");
 
+		const char *raw_insert = NULL;
+		if (cJSON_IsString(new_text) && new_text->valuestring)
+			raw_insert = new_text->valuestring;
+		else if (cJSON_IsString(insert) && insert->valuestring)
+			raw_insert = insert->valuestring;
+
 		lsp_completion_item_t *dst = &lsp.completions.items[lsp.completions.count];
 		dst->label = strdup(label->valuestring);
-		dst->insert_text = (cJSON_IsString(insert) && insert->valuestring)
-				   ? strdup(insert->valuestring) : NULL;
+		dst->insert_text = raw_insert ? clean_insert_text(raw_insert) : NULL;
 		dst->detail = (cJSON_IsString(detail) && detail->valuestring)
 			      ? strdup(detail->valuestring) : NULL;
 		dst->kind = cJSON_IsNumber(kind) ? kind->valueint : 0;
@@ -549,11 +643,23 @@ static void handle_json_message(const char *json_str)
 		return;
 
 	const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "id");
+	const cJSON *error = cJSON_GetObjectItemCaseSensitive(root, "error");
 	const cJSON *result = cJSON_GetObjectItemCaseSensitive(root, "result");
+
+	if (cJSON_IsObject(error)) {
+		const cJSON *err_msg = cJSON_GetObjectItemCaseSensitive(error, "message");
+		if (cJSON_IsString(err_msg) && err_msg->valuestring)
+			set_last_error(err_msg->valuestring);
+		else
+			set_last_error("Unknown JSON-RPC error");
+		cJSON_Delete(root);
+		return;
+	}
 
 	if (cJSON_IsNumber(id) && result) {
 		if (id->valueint == lsp.init_request_id) {
 			lsp.initialized = true;
+			set_last_error(NULL);
 			lsp_send_initialized();
 
 			if (lsp.pending_uri) {
@@ -567,7 +673,7 @@ static void handle_json_message(const char *json_str)
 				lsp.pending_text = NULL;
 			}
 		} else if (id->valueint == lsp.completion_request_id) {
-			/* Result can be CompletionItem[] or CompletionList { items: [] } */
+			set_last_error(NULL);
 			if (cJSON_IsArray(result)) {
 				parse_completion_items(result);
 			} else if (cJSON_IsObject(result)) {
@@ -578,6 +684,21 @@ static void handle_json_message(const char *json_str)
 	}
 
 	cJSON_Delete(root);
+}
+
+/* --- Case-insensitive search for Content-Length inside header block --- */
+static const char *find_content_length(const char *headers, const char *header_end)
+{
+	const char *p = headers;
+	while (p < header_end) {
+		if (strncasecmp(p, "Content-Length:", 15) == 0)
+			return p + 15;
+		const char *eol = strstr(p, "\r\n");
+		if (!eol || eol >= header_end)
+			break;
+		p = eol + 2;
+	}
+	return NULL;
 }
 
 /* --- Non-blocking read and Content-Length frame extraction --- */
@@ -598,13 +719,11 @@ void lsp_process_incoming(void)
 			return;
 		}
 		if (n == 0) {
-			/* Server closed stdout */
 			lsp_shutdown();
 			return;
 		}
 
 		if (lsp.rx_len + (size_t)n + 1 > LSP_MAX_MESSAGE_SIZE) {
-			/* Guard against runaway memory usage */
 			lsp.rx_len = 0;
 			continue;
 		}
@@ -632,15 +751,14 @@ void lsp_process_incoming(void)
 			break;
 
 		size_t header_len = (size_t)(header_end - lsp.rx_buf) + 4;
-		char *cl = strstr(lsp.rx_buf, "Content-Length:");
-		if (!cl || cl > header_end) {
-			/* Malformed frame: discard header */
+		const char *cl_val = find_content_length(lsp.rx_buf, header_end);
+		if (!cl_val) {
 			memmove(lsp.rx_buf, lsp.rx_buf + header_len, lsp.rx_len - header_len + 1);
 			lsp.rx_len -= header_len;
 			continue;
 		}
 
-		long content_len = strtol(cl + 15, NULL, 10);
+		long content_len = strtol(cl_val, NULL, 10);
 		if (content_len <= 0 || content_len > LSP_MAX_MESSAGE_SIZE) {
 			memmove(lsp.rx_buf, lsp.rx_buf + header_len, lsp.rx_len - header_len + 1);
 			lsp.rx_len -= header_len;
@@ -649,7 +767,7 @@ void lsp_process_incoming(void)
 
 		size_t total_frame = header_len + (size_t)content_len;
 		if (lsp.rx_len < total_frame)
-			break; /* Wait for remaining payload bytes */
+			break;
 
 		char *payload = malloc((size_t)content_len + 1);
 		if (payload) {
@@ -701,7 +819,7 @@ void lsp_shutdown(void)
 				exited = true;
 				break;
 			}
-			usleep(10000); /* Give server up to 100ms to exit cleanly */
+			usleep(10000);
 		}
 		if (!exited) {
 			kill(lsp.pid, SIGTERM);
@@ -713,6 +831,7 @@ void lsp_shutdown(void)
 	free(lsp.pending_uri);
 	free(lsp.pending_lang);
 	free(lsp.pending_text);
+	free(lsp.last_error);
 	lsp_clear_completions();
 
 	memset(&lsp, 0, sizeof(lsp));
