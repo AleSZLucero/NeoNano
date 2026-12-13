@@ -1,6 +1,6 @@
 # NeoNano
 
-**NeoNano** is a lightweight terminal text editor written in C, built on top of **GNU nano**, featuring a native **Language Server Protocol (LSP 3.17)** client with zero heavy external dependencies.
+**NeoNano** is a light terminal text editor written in C, built on top of **GNU nano**, featuring a native **Language Server Protocol (LSP 3.17)** client without heavy external dependencies and keeping its simplicity.
 
 ## Features (v0.1.0)
 - **Native POSIX LSP 3.17 Client (`src/modules/lsp/`):** Communicates directly with language servers (`clangd`, `rust-analyzer`, `pyright`, `gopls`) over non-blocking `pipe()` + `fork()` streams using `Content-Length` framing and UTF-8 byte offsets.
@@ -9,8 +9,23 @@
 - **GPLv3 Licensed:** Preserves full compatibility with GNU nano's license.
 
 ## Prerequisites
-- Build tools: `gcc`, `make`, `autoconf`, `automake`, `gettext`, `texinfo`, `ncurses-devel`
-- Language servers (optional, for autocomplete): `clangd` (C/C++), `rust-analyzer` (Rust), `pyright` (Python), or `gopls` (Go)
+
+Install the build dependencies and at least one Language Server (such as `clangd` for C/C++):
+
+* **Fedora / RHEL:**
+  ```bash
+  sudo dnf install -y gcc make autoconf automake gettext-devel groff pkgconf-pkg-config texinfo ncurses-devel clang-tools-extra
+  ```
+
+* **Debian / Ubuntu:**
+  ```bash
+  sudo apt update && sudo apt install -y build-essential autoconf automake autopoint gettext groff pkg-config texinfo libncurses-dev clangd
+  ```
+
+* **Arch Linux:**
+  ```bash
+  sudo pacman -S --needed base-devel texinfo ncurses clang
+  ```
 
 ## Build & Install
 
